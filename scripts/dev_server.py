@@ -42,7 +42,7 @@ from pathlib import Path
 
 from urllib.error import HTTPError, URLError
 from typing import Optional
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse, urlsplit
 from urllib.request import Request
 
 if __package__:
@@ -1754,11 +1754,28 @@ def _extract_news_article_from_html(html: str) -> dict | None:
 
 def _http_get_text(url: str) -> tuple[int, str]:
     """Fetch a Heise or Telepolis page and return its status and text."""
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise URLError("Invalid comment page URL.") from exc
+    host = parts.netloc.lower().removesuffix(":443")
+    if parts.scheme != "https" or re.search(r"[\x00-\x20\x7f]", url):
+        raise URLError("Comment pages require a valid HTTPS URL.")
+    if host in ("www.heise.de", "heise.de"):
+        origin = HEISE_ORIGIN
+    elif host in ("www.telepolis.de", "telepolis.de"):
+        origin = TELEPOLIS_ORIGIN
+    else:
+        raise URLError("Comment page host must be Heise or Telepolis.")
+
     def allowed(target: str) -> bool:
         return _source_feed_host_in_allowlist(target, ("heise.de", "telepolis.de"))
 
+    # The article URL or discussion metadata can supply only the path and query.
+    path = "/" + parts.path.lstrip("/")
+    query = "?" + parts.query if parts.query else ""
     req = Request(
-        url,
+        origin + path + query,
         headers={
             "User-Agent": FETCH_UA,
             "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",

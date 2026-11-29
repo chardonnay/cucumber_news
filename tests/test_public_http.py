@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch, sentinel
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 from urllib.parse import urlencode
+from urllib.response import addinfourl
 
 from scripts import dev_server, public_http
 
@@ -119,6 +120,42 @@ class PublicHTTPTests(unittest.TestCase):
             [(call.args[0].get_method(), call.args[0].full_url) for call in transport.call_args_list],
             [("HEAD", url), ("GET", url)],
         )
+
+    def test_comments_use_canonical_publisher_origins_and_keep_path_and_query(self):
+        cases = (
+            ("https://heise.de:443/test-fixture?q=one%2Ftwo", "https://www.heise.de/test-fixture?q=one%2Ftwo"),
+            ("https://telepolis.de/forum/test-fixture/", "https://www.telepolis.de/forum/test-fixture/"),
+        )
+        for supplied, canonical in cases:
+            headers = Message()
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            reply = addinfourl(BytesIO(b"test response"), headers, canonical, 200)
+            with (
+                self.subTest(supplied=supplied),
+                patch.object(public_http._OPENER, "open", return_value=reply) as transport,
+            ):
+                self.assertEqual(dev_server._http_get_text(supplied), (200, "test response"))
+                self.assertEqual(transport.call_args.args[0].full_url, canonical)
+
+    def test_comments_reject_noncanonical_authorities_before_fetch(self):
+        with patch.object(public_http._OPENER, "open") as transport:
+            for supplied in (
+                "https://other.example/test-fixture",
+                "https://unregistered.heise.de/test-fixture",
+                "https://user@heise.de/test-fixture",
+                "https://www.telepolis.de:8443/test-fixture",
+            ):
+                with self.subTest(supplied=supplied), self.assertRaises(URLError):
+                    dev_server._http_get_text(supplied)
+            transport.assert_not_called()
+
+    def test_comments_reject_redirect_outside_publisher_domains(self):
+        url = "https://www.heise.de/test-fixture"
+        redirect = response_error(url, 302, "https://other.example/test-fixture")
+        with patch.object(public_http._OPENER, "open", side_effect=redirect) as transport:
+            with self.assertRaises(URLError):
+                dev_server._http_get_text(url)
+            transport.assert_called_once()
 
     def test_configured_local_lm_target_still_uses_its_own_connection(self):
         conn = dev_server.connect_upstream(dev_server.DEFAULT_LM)
