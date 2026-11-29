@@ -42,7 +42,7 @@ from pathlib import Path
 
 from urllib.error import HTTPError, URLError
 from typing import Optional
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse, urlsplit
+from urllib.parse import SplitResult, parse_qs, quote_plus, unquote, urljoin, urlparse, urlsplit
 from urllib.request import Request
 
 if __package__:
@@ -72,8 +72,45 @@ def _source_article_hosts(source: dict) -> tuple[str, ...]:
     return (site_host, *source.get("hosts", ()))
 
 
+def _host_matches_allowed_suffix(host: str, allowed_suffixes: tuple[str, ...]) -> bool:
+    clean_host = (host or "").strip().strip(".").lower()
+    if not clean_host:
+        return False
+    for suffix in allowed_suffixes:
+        clean_suffix = suffix.strip().strip(".").lower()
+        if clean_host == clean_suffix or clean_host.endswith("." + clean_suffix):
+            return True
+    return False
+
+
+def _article_probe_hosts_by_host(sources: dict[str, dict]) -> dict[str, set[str]]:
+    """Index approved article hosts and their same-publisher redirect aliases."""
+    policy: dict[str, set[str]] = {}
+    for source in sources.values():
+        domains = _source_article_hosts(source)
+        hosts = {domain for domain in domains if domain}
+        hosts.update("www." + domain for domain in domains if domain and not domain.startswith("www."))
+        for site in source.get("searchSites", ()):
+            host = site.partition("/")[0]
+            if _host_matches_allowed_suffix(host, domains):
+                hosts.add(host)
+        for host in hosts:
+            policy.setdefault(host, set()).update(hosts)
+    return policy
+
+
+def _path_and_query(parts: SplitResult) -> str:
+    path = parts.path or "/"
+    return path + "?" + parts.query if parts.query else path
+
+
 NEWS_SOURCES = _load_news_sources()
-ARTICLE_PROBE_HOST_GROUPS = tuple(_source_article_hosts(source) for source in NEWS_SOURCES.values())
+ARTICLE_PROBE_HOSTS_BY_HOST = _article_probe_hosts_by_host(NEWS_SOURCES)
+ARTICLE_PROBE_ORIGINS = {
+    (scheme, host): f"{scheme}://{host}"
+    for host in ARTICLE_PROBE_HOSTS_BY_HOST
+    for scheme in ("http", "https")
+}
 DEFAULT_LM = "http://127.0.0.1:1234"
 DEFAULT_PORT = 8080
 DEFAULT_BIND = "127.0.0.1"
@@ -99,14 +136,15 @@ T3N_RSS_URL = "https://t3n.de/rss.xml"
 _t3n_rss_cache: dict[str, object] = {"t": 0.0, "xml": ""}
 IT_ADMINISTRATOR_RSS_URL = "https://www.it-administrator.de/rss.xml"
 _it_administrator_rss_cache: dict[str, object] = {"t": 0.0, "xml": ""}
-VERGE_FEED_URL = "https://www.theverge.com/rss/index.xml"
-VERGE_RSS_PREFIX = "https://www.theverge.com/rss/"
+VERGE_ORIGIN = "https://www.theverge.com"
+VERGE_RSS_PREFIX = VERGE_ORIGIN + "/rss/"
+VERGE_FEED_URL = VERGE_RSS_PREFIX + "index.xml"
 # url -> {"t": float, "xml": str}
 _verge_feed_cache_by_url: dict[str, dict[str, object]] = {}
 _source_feed_cache_by_key: dict[str, dict[str, object]] = {}
 COMPUTERBASE_PREFIX = "https://www.computerbase.de/"
 T3N_ART_PREFIX = "https://t3n.de/"
-VERGE_PREFIX = "https://www.theverge.com/"
+VERGE_PREFIX = VERGE_ORIGIN + "/"
 FETCH_TIMEOUT = 25
 FETCH_UA = "Mozilla/5.0 (compatible; HeiseDashboard/1.0; +local dev_server)"
 SOURCE_FEED_CACHE_TTL = 300.0
@@ -119,17 +157,30 @@ REDDIT_SEARCH_UA = (
 URL_CHECK_TIMEOUT = 14
 ARTICLE_IMAGE_TIMEOUT = 20
 ARTICLE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
-ARTICLE_IMAGE_ALLOWED_HOST_SUFFIXES = (
+ARTICLE_IMAGE_HOSTS = (
     "heise.de",
+    "www.heise.de",
     "bild.de",
+    "www.bild.de",
+    "images.bild.de",
     "heise.cloudimg.io",
     "telepolis.de",
+    "www.telepolis.de",
     "golem.de",
+    "www.golem.de",
     "computerbase.de",
+    "www.computerbase.de",
+    "pics.computerbase.de",
     "t3n.de",
+    "www.t3n.de",
+    "cdn.t3n.de",
     "theverge.com",
+    "www.theverge.com",
+    "platform.theverge.com",
     "it-administrator.de",
+    "www.it-administrator.de",
 )
+ARTICLE_IMAGE_ORIGINS = {host: f"https://{host}" for host in ARTICLE_IMAGE_HOSTS}
 
 _LM_REASONING_ALLOWED = frozenset({"off", "low", "medium", "high", "on"})
 _LM_REDDIT_QUERY_TIMEOUT = 12
@@ -595,28 +646,28 @@ def check_remote_article_url(target: str) -> dict[str, object]:
         out["error"] = "too_long"
         return out
     try:
-        p = urlparse(t)
-    except Exception:
+        p = urlsplit(t)
+    except ValueError:
         out["error"] = "parse"
         return out
     if p.scheme not in ("http", "https"):
         out["error"] = "scheme"
         return out
-    host_groups = tuple(
-        group for group in ARTICLE_PROBE_HOST_GROUPS
-        if _host_matches_allowed_suffix(p.hostname or "", group)
-    )
-    if not host_groups:
+    default_port = ":443" if p.scheme == "https" else ":80"
+    host = p.netloc.lower().removesuffix(default_port)
+    origin = ARTICLE_PROBE_ORIGINS.get((p.scheme, host))
+    if origin is None or re.search(r"[\x00-\x20\x7f]", t):
         out["error"] = "article_host_not_registered"
         return out
+    approved_hosts = ARTICLE_PROBE_HOSTS_BY_HOST[host]
+    request_url = origin + _path_and_query(p)
 
     def allowed(url: str) -> bool:
-        host = urlparse(url).hostname or ""
-        return any(_host_matches_allowed_suffix(host, group) for group in host_groups)
+        return urlsplit(url).hostname in approved_hosts
 
     def try_head() -> Optional[int]:
         try:
-            req = Request(t, headers={"User-Agent": FETCH_UA}, method="HEAD")
+            req = Request(request_url, headers={"User-Agent": FETCH_UA}, method="HEAD")
             with open_public_url(req, timeout=URL_CHECK_TIMEOUT, allowed_url=allowed) as resp:
                 return int(resp.getcode())
         except HTTPError as e:
@@ -628,7 +679,7 @@ def check_remote_article_url(target: str) -> dict[str, object]:
     def try_get_range() -> Optional[int]:
         try:
             req = Request(
-                t,
+                request_url,
                 headers={"User-Agent": FETCH_UA, "Range": "bytes=0-0"},
                 method="GET",
             )
@@ -2056,7 +2107,7 @@ def _heise_feed_url_allowed(url: str) -> bool:
     u = (url or "").strip()
     if not u.startswith(HEISE_PREFIX):
         return False
-    if not u.endswith(".xml"):
+    if not u.endswith(".xml") or re.search(r"[\x00-\x20\x7f]", u):
         return False
     parsed = urlparse(u)
     if parsed.scheme != "https" or parsed.netloc != "www.heise.de":
@@ -2078,7 +2129,7 @@ def _heise_fetch_feed_xml(target_url: str) -> str:
         if cached and now - t0 < 300.0:
             return cached
     req = Request(
-        url,
+        HEISE_ORIGIN + urlsplit(url).path,
         headers={
             "User-Agent": FETCH_UA,
             "Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml, */*",
@@ -2135,7 +2186,7 @@ def _verge_feed_url_allowed(url: str) -> bool:
     u = (url or "").strip()
     if not u.startswith(VERGE_RSS_PREFIX):
         return False
-    if not u.endswith(".xml"):
+    if not u.endswith(".xml") or re.search(r"[\x00-\x20\x7f]", u):
         return False
     parsed = urlparse(u)
     if parsed.scheme != "https" or parsed.netloc != "www.theverge.com":
@@ -2157,7 +2208,7 @@ def _verge_fetch_feed_xml(target_url: str | None = None) -> str:
         if cached and now - t0 < 300.0:
             return cached
     req = Request(
-        url,
+        VERGE_ORIGIN + urlsplit(url).path,
         headers={
             "User-Agent": FETCH_UA,
             "Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml, */*",
@@ -2462,34 +2513,25 @@ def connect_upstream(target: str) -> http.client.HTTPConnection:
     return http.client.HTTPConnection(host, port, timeout=300)
 
 
-def _host_matches_allowed_suffix(host: str, allowed_suffixes: tuple[str, ...]) -> bool:
-    clean_host = (host or "").strip().strip(".").lower()
-    if not clean_host:
-        return False
-    for suffix in allowed_suffixes:
-        clean_suffix = suffix.strip().strip(".").lower()
-        if clean_host == clean_suffix or clean_host.endswith("." + clean_suffix):
-            return True
-    return False
+def _article_image_origin(parts: SplitResult) -> str | None:
+    if parts.scheme != "https":
+        return None
+    return ARTICLE_IMAGE_ORIGINS.get(parts.netloc.lower().removesuffix(":443"))
 
 
 def _article_image_url_allowed(url: str) -> bool:
-    target = (url or "").strip()
-    if not target:
-        return False
-    parsed = urlparse(target)
-    if parsed.scheme != "https":
-        return False
-    return _host_matches_allowed_suffix(parsed.hostname or "", ARTICLE_IMAGE_ALLOWED_HOST_SUFFIXES)
+    return _article_image_origin(urlsplit(url)) is not None
 
 
 def _fetch_article_image_bytes(image_url: str) -> tuple[str, bytes]:
     target = (image_url or "").strip()
-    if not _article_image_url_allowed(target):
+    parts = urlsplit(target)
+    origin = _article_image_origin(parts)
+    if origin is None or re.search(r"[\x00-\x20\x7f]", target):
         raise ValueError("Only https image URLs from supported news sources are allowed.")
 
     req = Request(
-        target,
+        origin + _path_and_query(parts),
         headers={
             "User-Agent": FETCH_UA,
             "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
