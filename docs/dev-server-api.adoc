@@ -68,11 +68,11 @@ Unless noted, routes are intended for *local development* on the same origin as 
 
 |`/api/source-feed`
 |GET
-|Registry-backed source feed proxy. Returns RSS built from Bing News search results, verified publisher article pages, or proxied official RSS/Atom, depending on `engine`. Main query params: `engine`, `label`, `site_url`, `lang`, `limit`; optional `id`, `site`, `feed_url`, `rev`, `mkt`. `engine=publisher` requires a configured `id` and matching `site_url`.
+|Registry-backed source feed proxy. For `direct_rss` and `html_sections`, send `engine` and the registered `id`. The server looks up the feed or sections in its catalog. Legacy `site_url`, `feed_url`, and `section_url` values must match the catalog when supplied. Bing and Google News searches use `label`, `site_url`, and optional search hints. `engine=publisher` requires a configured `id` and matching `site_url`. Optional settings include `lang`, `limit`, `rev`, and `mkt`.
 
 |`/api/check-url`
 |GET
-|HTTP probe for alternative-link validation (`url` query).
+|Checks alternative links from registered publishers (`url` query). The server keeps links from other sites without probing them.
 
 |`/api/search-news`
 |GET

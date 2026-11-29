@@ -24,8 +24,13 @@ import time
 from typing import Iterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
 import xml.etree.ElementTree as ET
+
+if __package__:
+    from .public_http import NonPublicAddressError, PublicRedirectLimit, open_public_url
+else:
+    from public_http import NonPublicAddressError, PublicRedirectLimit, open_public_url
 
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -88,47 +93,23 @@ def publisher_url(raw: str, base_url: str, publisher: Publisher) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
 
 
-def _validate_network_url(url: str, publisher: Publisher) -> None:
-    if not publisher_url(url, publisher.site_url, publisher):
-        raise PublisherFeedError("publisher_host_not_allowed")
-    host = urlsplit(url).hostname
-    try:
-        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise PublisherFeedError("publisher_dns_failed") from exc
-    if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
-        raise PublisherFeedError("publisher_address_not_public")
-
-
-class _PublisherRedirects(HTTPRedirectHandler):
-    def __init__(self, publisher: Publisher, deadline: float) -> None:
-        self.publisher = publisher
-        self.deadline = deadline
-        self.redirects = 0
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self.redirects += 1
-        try:
-            if self.redirects > 3 or time.monotonic() >= self.deadline:
-                raise PublisherFeedError("publisher_redirect_budget_exceeded")
-            _validate_network_url(newurl, self.publisher)
-        except PublisherFeedError:
-            if fp is not None:
-                fp.close()
-            raise
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def fetch_document(url: str, publisher: Publisher, deadline: float) -> tuple[bytes, str]:
     """Fetch a bounded document; validate every redirect and retain TLS verification."""
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
+    if time.monotonic() >= deadline:
         raise PublisherFeedError("publisher_timeout")
-    _validate_network_url(url, publisher)
+
+    def require_publisher_url(target: str) -> bool:
+        if not publisher_url(target, publisher.site_url, publisher):
+            raise PublisherFeedError("publisher_host_not_allowed")
+        return True
+
+    require_publisher_url(url)
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en"})
-    opener = build_opener(_PublisherRedirects(publisher, deadline))
     try:
-        with opener.open(request, timeout=min(FETCH_SECONDS, remaining)) as response:
+        with open_public_url(
+            request, timeout=FETCH_SECONDS, allowed_url=require_publisher_url,
+            max_redirects=3, deadline=deadline,
+        ) as response:
             chunks = []
             size = 0
             while size <= MAX_BYTES:
@@ -144,7 +125,17 @@ def fetch_document(url: str, publisher: Publisher, deadline: float) -> tuple[byt
     except HTTPError as exc:
         exc.close()
         raise PublisherFeedError(f"publisher_http_{exc.code}") from exc
-    except (URLError, OSError, TimeoutError) as exc:
+    except PublicRedirectLimit as exc:
+        raise PublisherFeedError("publisher_redirect_budget_exceeded") from exc
+    except TimeoutError as exc:
+        raise PublisherFeedError("publisher_timeout") from exc
+    except URLError as exc:
+        if isinstance(exc.reason, NonPublicAddressError):
+            raise PublisherFeedError("publisher_address_not_public") from exc
+        if isinstance(exc.reason, socket.gaierror):
+            raise PublisherFeedError("publisher_dns_failed") from exc
+        raise PublisherFeedError("publisher_fetch_failed") from exc
+    except OSError as exc:
         raise PublisherFeedError("publisher_fetch_failed") from exc
     if len(raw) > MAX_BYTES:
         raise PublisherFeedError("publisher_document_too_large")

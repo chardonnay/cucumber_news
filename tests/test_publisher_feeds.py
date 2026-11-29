@@ -1,12 +1,18 @@
 """Test-only article/sitemap fixtures; no production provider data is faked."""
 
 from datetime import datetime, timedelta, timezone
+from email.message import Message
+from io import BytesIO
 import json
+import socket
+import ssl
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
+from scripts import public_http
 from scripts.publisher_feeds import (
-    Publisher, PublisherFeedError, _PublisherRedirects, _validate_network_url,
+    Publisher, PublisherFeedError, fetch_document,
     page_candidates, parse_article, publication_time, publisher_url, sitemap_candidates,
 )
 
@@ -90,6 +96,12 @@ class PublisherArticleTests(unittest.TestCase):
 
 
 class PublisherNetworkTests(unittest.TestCase):
+    @staticmethod
+    def redirect(location):
+        headers = Message()
+        headers["Location"] = location
+        return HTTPError(ARTICLE_URL, 302, "Test redirect", headers, BytesIO())
+
     def test_http_credentials_ip_literals_nonstandard_ports_and_lookalike_hosts_are_rejected(self):
         invalid = ["http://publisher.example/a", "https://user:secret@publisher.example/a",
                    "https://127.0.0.1/a", "https://[::1]/a", "https://publisher.example:444/a",
@@ -100,15 +112,61 @@ class PublisherNetworkTests(unittest.TestCase):
                 self.assertEqual(publisher_url(url, PUBLISHER.site_url, PUBLISHER), "")
 
     def test_redirect_outside_publisher_is_rejected_before_fetch(self):
-        handler = _PublisherRedirects(PUBLISHER, float("inf"))
-        with self.assertRaises(PublisherFeedError):
-            handler.redirect_request(None, None, 302, "Found", {}, "https://other.example/a")
+        redirect = self.redirect("https://other.example/a")
+        with patch.object(public_http._OPENER, "open", side_effect=redirect) as transport:
+            with self.assertRaisesRegex(PublisherFeedError, "publisher_host_not_allowed"):
+                fetch_document(ARTICLE_URL, PUBLISHER, float("inf"))
+        transport.assert_called_once()
+        self.assertTrue(redirect.fp.closed)
 
     def test_publisher_dns_cannot_resolve_to_private_network(self):
-        # Test double: deterministic DNS response; no network request is made.
-        with patch("scripts.publisher_feeds.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]):
+        answer = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 443))
+        with (
+            patch.object(public_http.socket, "getaddrinfo", return_value=[answer]),
+            patch.object(public_http.socket, "socket") as dial,
+        ):
             with self.assertRaisesRegex(PublisherFeedError, "address_not_public"):
-                _validate_network_url(ARTICLE_URL, PUBLISHER)
+                fetch_document(ARTICLE_URL, PUBLISHER, float("inf"))
+            dial.assert_not_called()
+
+    def test_publisher_connects_to_the_validated_address_and_keeps_tls_hostname(self):
+        peer = ("93.184.216.34", 443)
+        answer = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", peer)
+        sock = Mock()
+        sock.makefile.return_value = BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnews")
+        with (
+            patch.object(public_http.socket, "getaddrinfo", return_value=[answer]) as resolve,
+            patch.object(public_http.socket, "socket", return_value=sock),
+            patch.object(ssl.SSLContext, "wrap_socket", autospec=True, return_value=sock) as tls,
+        ):
+            self.assertEqual(fetch_document(ARTICLE_URL, PUBLISHER, float("inf")), (b"news", ARTICLE_URL))
+        resolve.assert_called_once_with(
+            "publisher.example", 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP,
+        )
+        sock.connect.assert_called_once_with(peer)
+        self.assertEqual(tls.call_args.kwargs["server_hostname"], "publisher.example")
+        context = tls.call_args.args[0]
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_publisher_keeps_three_redirect_limit(self):
+        redirects = [self.redirect(f"/fixture/{i}") for i in range(4)]
+        with patch.object(public_http._OPENER, "open", side_effect=redirects) as transport:
+            with self.assertRaisesRegex(PublisherFeedError, "publisher_redirect_budget_exceeded"):
+                fetch_document(ARTICLE_URL, PUBLISHER, float("inf"))
+        self.assertEqual(transport.call_count, 4)
+        self.assertTrue(all(redirect.fp.closed for redirect in redirects))
+
+    def test_expired_deadline_prevents_next_redirect_request(self):
+        redirect = self.redirect("/fixture")
+        with (
+            patch.object(public_http.time, "monotonic", side_effect=[10, 10, 12]),
+            patch.object(public_http._OPENER, "open", side_effect=redirect) as transport,
+        ):
+            with self.assertRaisesRegex(PublisherFeedError, "publisher_timeout"):
+                fetch_document(ARTICLE_URL, PUBLISHER, 12)
+        transport.assert_called_once()
+        self.assertEqual(transport.call_args.kwargs["timeout"], 2)
 
 
 class PublisherSitemapTests(unittest.TestCase):
