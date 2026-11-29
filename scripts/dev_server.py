@@ -38,16 +38,18 @@ import time
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import requests
+from pathlib import Path
 
 from urllib.error import HTTPError, URLError
 from typing import Optional
 from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 if __package__:
+    from .public_http import PublicRedirectLimit, open_public_url
     from .publisher_feeds import fetch_publisher_articles, load_publishers
 else:
+    from public_http import PublicRedirectLimit, open_public_url
     from publisher_feeds import fetch_publisher_articles, load_publishers
 
 PUBLISHER_SOURCES = load_publishers()
@@ -56,6 +58,22 @@ MEDIA_RSS_NS = "http://search.yahoo.com/mrss/"
 ET.register_namespace("media", MEDIA_RSS_NS)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _load_news_sources() -> dict[str, dict]:
+    """Read the same JSON catalog embedded in the browser registry."""
+    registry = (Path(ROOT) / "js" / "news-sources-registry.js").read_text(encoding="utf-8")
+    catalog = registry.split("/* source-catalog:start */", 1)[1].split("/* source-catalog:end */", 1)[0]
+    return {row["id"]: row for row in json.loads(catalog)}
+
+
+def _source_article_hosts(source: dict) -> tuple[str, ...]:
+    site_host = (urlparse(source["siteUrl"]).hostname or "").removeprefix("www.")
+    return (site_host, *source.get("hosts", ()))
+
+
+NEWS_SOURCES = _load_news_sources()
+ARTICLE_PROBE_HOST_GROUPS = tuple(_source_article_hosts(source) for source in NEWS_SOURCES.values())
 DEFAULT_LM = "http://127.0.0.1:1234"
 DEFAULT_PORT = 8080
 DEFAULT_BIND = "127.0.0.1"
@@ -497,7 +515,7 @@ def build_reddit_search_payload_ai(
                 },
                 method="GET",
             )
-            with urlopen(req, timeout=REDDIT_SEARCH_TIMEOUT) as resp:
+            with open_public_url(req, timeout=REDDIT_SEARCH_TIMEOUT) as resp:
                 resp_body = resp.read()
             text = resp_body.decode("utf-8", errors="replace")
             data = json.loads(text)
@@ -584,14 +602,26 @@ def check_remote_article_url(target: str) -> dict[str, object]:
     if p.scheme not in ("http", "https"):
         out["error"] = "scheme"
         return out
+    host_groups = tuple(
+        group for group in ARTICLE_PROBE_HOST_GROUPS
+        if _host_matches_allowed_suffix(p.hostname or "", group)
+    )
+    if not host_groups:
+        out["error"] = "article_host_not_registered"
+        return out
+
+    def allowed(url: str) -> bool:
+        host = urlparse(url).hostname or ""
+        return any(_host_matches_allowed_suffix(host, group) for group in host_groups)
 
     def try_head() -> Optional[int]:
         try:
             req = Request(t, headers={"User-Agent": FETCH_UA}, method="HEAD")
-            with urlopen(req, timeout=URL_CHECK_TIMEOUT) as resp:
+            with open_public_url(req, timeout=URL_CHECK_TIMEOUT, allowed_url=allowed) as resp:
                 return int(resp.getcode())
         except HTTPError as e:
-            return int(e.code)
+            with e:
+                return int(e.code)
         except Exception:
             return None
 
@@ -602,7 +632,7 @@ def check_remote_article_url(target: str) -> dict[str, object]:
                 headers={"User-Agent": FETCH_UA, "Range": "bytes=0-0"},
                 method="GET",
             )
-            with urlopen(req, timeout=URL_CHECK_TIMEOUT) as resp:
+            with open_public_url(req, timeout=URL_CHECK_TIMEOUT, allowed_url=allowed) as resp:
                 code = int(resp.getcode())
                 try:
                     resp.read(256)
@@ -610,7 +640,8 @@ def check_remote_article_url(target: str) -> dict[str, object]:
                     pass
                 return code
         except HTTPError as e:
-            return int(e.code)
+            with e:
+                return int(e.code)
         except Exception:
             return None
 
@@ -716,47 +747,28 @@ def _normalize_source_feed_site_url(raw: str) -> str:
         return ""
 
 
-def _normalize_source_feed_direct_url(raw: str) -> str:
-    s = str(raw or "").strip()
-    if not s:
-        return ""
-    try:
-        u = urlparse(s)
-        if u.scheme != "https" or not u.hostname:
-            return ""
-        host = u.hostname.lower()
-        path = re.sub(r"/{2,}", "/", u.path or "")
-        query = f"?{u.query}" if u.query else ""
-        return f"https://{host}{path or '/'}{query}"
-    except Exception:
-        return ""
+def _configured_source_feed(source_id: str, engine: str, query: dict[str, list[str]]) -> dict:
+    source = NEWS_SOURCES.get(source_id)
+    if source is None or source.get("feedStrategy") != engine:
+        raise ValueError("source_feed_not_configured")
+    feed_url = source.get("feedUrl", "")
+    section_urls = source.get("sectionUrls", [source["siteUrl"]]) if engine == "html_sections" else []
+    if engine == "direct_rss" and not feed_url:
+        raise ValueError("missing_configured_feed_url")
+    for parameter, urls in (("site_url", [source["siteUrl"]]), ("feed_url", [feed_url]),
+                            ("section_url", section_urls)):
+        if any(url not in urls for url in query.get(parameter, ())):
+            raise ValueError("source_feed_url_mismatch")
+    return source
 
 
-def _normalize_source_feed_section_url(raw: str, site_url: str) -> str:
-    s = str(raw or "").strip()
-    base = _normalize_source_feed_site_url(site_url)
-    if not s or not base:
-        return ""
-    try:
-        u = urlparse(urljoin(base + "/", s))
-        base_host = (urlparse(base).hostname or "").lower()
-        host = (u.hostname or "").lower()
-        if base_host.startswith("www."):
-            base_host = base_host[4:]
-        if host.startswith("www."):
-            host_cmp = host[4:]
-        else:
-            host_cmp = host
-        if u.scheme != "https" or not host_cmp:
-            return ""
-        if host_cmp != base_host and not host_cmp.endswith(f".{base_host}"):
-            return ""
-        path = re.sub(r"/{2,}", "/", u.path or "/")
-        if path != "/" and path.endswith("/"):
-            path = path[:-1]
-        return f"https://{host}{path}"
-    except Exception:
-        return ""
+def _configured_feed_url_allowed(url: str, source: dict, start_url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and (
+        parsed.hostname == urlparse(start_url).hostname
+        or parsed.hostname in source.get("feedRedirectHosts", ())
+        or _host_matches_allowed_suffix(parsed.hostname or "", _source_article_hosts(source))
+    )
 
 
 def _default_bing_market_for_language(lang: str) -> str:
@@ -1014,10 +1026,12 @@ class _SourceFeedSectionArticleParser(HTMLParser):
         self._thumbnail_url = ""
 
 
-def _source_feed_fetch_html_sections(label: str, site_url: str, section_urls: list[str], limit: int) -> list[dict[str, str]]:
+def _source_feed_fetch_html_sections(source: dict, limit: int) -> list[dict[str, str]]:
+    label = source["displayName"]
+    site_url = source["siteUrl"]
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
-    for section_url in section_urls:
+    for section_url in source.get("sectionUrls", [site_url]):
         req = Request(
             section_url,
             headers={
@@ -1025,7 +1039,10 @@ def _source_feed_fetch_html_sections(label: str, site_url: str, section_urls: li
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             },
         )
-        with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+        with open_public_url(
+            req, timeout=FETCH_TIMEOUT,
+            allowed_url=lambda url: _configured_feed_url_allowed(url, source, section_url),
+        ) as resp:
             page_html = resp.read().decode("utf-8", errors="replace")
         parser = _SourceFeedSectionArticleParser(section_url, site_url)
         parser.feed(page_html)
@@ -1141,7 +1158,10 @@ def _fetch_article_og_image_url(article_url: str) -> str:
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    def allowed(url: str) -> bool:
+        return _source_feed_host_in_allowlist(url, SOURCE_FEED_OG_IMAGE_ENRICH_HOST_SUFFIXES)
+
+    with open_public_url(req, timeout=FETCH_TIMEOUT, allowed_url=allowed) as resp:
         content_type = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if content_type and "html" not in content_type:
             return ""
@@ -1245,7 +1265,7 @@ def build_reddit_search_payload(query: str, limit: int = 5) -> dict[str, object]
             },
             method="GET",
         )
-        with urlopen(req, timeout=REDDIT_SEARCH_TIMEOUT) as resp:
+        with open_public_url(req, timeout=REDDIT_SEARCH_TIMEOUT) as resp:
             body = resp.read()
         text = body.decode("utf-8", errors="replace")
         data = json.loads(text)
@@ -1322,7 +1342,7 @@ def bing_news_rss_search(query: str, limit: int, mkt: str) -> dict[str, object]:
     )
     try:
         req = Request(rss_url, headers={"User-Agent": FETCH_UA})
-        with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+        with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
             raw = resp.read()
     except Exception as e:
         out["error"] = str(e)
@@ -1466,7 +1486,7 @@ def _youtube_fetch(query: str, max_results: int = 10) -> dict[str, object]:
     try:
         url = f"{YOUTUBE_SEARCH_URL}?key={YOUTUBE_API_KEY}&q={query}&part=snippet&type=video&maxResults={min(max_results, 50)}"
         req = Request(url, headers={"User-Agent": FETCH_UA})
-        with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+        with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         items = []
         for it in (data.get("items") or []):
@@ -1733,36 +1753,35 @@ def _extract_news_article_from_html(html: str) -> dict | None:
 
 
 def _http_get_text(url: str) -> tuple[int, str]:
-    """
-    Fetch a URL and return (status_code, text).
-    Uses `requests` to get proper control over redirects and to distinguish
-    a genuine redirect loop (which raises TooManyRedirects) from other HTTP
-    errors — rather than the opaque "redirect error that would lead to an
-    infinite loop" message that urllib/urlopen throws.
-    """
+    """Fetch a Heise or Telepolis page and return its status and text."""
+    def allowed(target: str) -> bool:
+        return _source_feed_host_in_allowlist(target, ("heise.de", "telepolis.de"))
+
+    req = Request(
+        url,
+        headers={
+            "User-Agent": FETCH_UA,
+            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "de,en-US;q=0.9,en;q=0.8",
+        },
+    )
     try:
-        session = requests.Session()
-        session.max_redirects = 10
-        resp = session.get(
-            url,
-            headers={
-                "User-Agent": FETCH_UA,
-                "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "de,en-US;q=0.9,en;q=0.8",
-            },
-            timeout=FETCH_TIMEOUT,
-            allow_redirects=True,
-        )
-        return resp.status_code, resp.text
-    except requests.exceptions.TooManyRedirects:
-        # Surface as HTTP 598 (Loop Detection) so callers can handle it
-        # distinctly from a plain HTTP error.
-        return 598, ""
-    except requests.exceptions.Timeout:
-        raise TimeoutError("request timed out") from None
-    except requests.exceptions.RequestException as e:
-        # Wrap in a generic OSError subclass so the existing call-site
-        # `except (HTTPError, URLError, TimeoutError, OSError)` still catches it.
+        try:
+            response = open_public_url(req, timeout=FETCH_TIMEOUT, allowed_url=allowed)
+        except PublicRedirectLimit:
+            return 598, ""
+        except HTTPError as exc:
+            response = exc
+        with response:
+            encoding = response.headers.get_content_charset()
+            if not encoding:
+                encoding = "iso-8859-1" if response.headers.get_content_maintype() == "text" else "utf-8"
+            body = response.read()
+            try:
+                return response.getcode(), body.decode(encoding, errors="replace")
+            except LookupError:
+                return response.getcode(), body.decode("utf-8", errors="replace")
+    except http.client.HTTPException as e:
         raise OSError(str(e)) from e
 
 
@@ -1910,7 +1929,7 @@ def _golem_fetch_rss_xml() -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -1940,7 +1959,7 @@ def _bild_fetch_rss_xml() -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -1970,7 +1989,7 @@ def _t3n_fetch_rss_xml() -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -2000,7 +2019,7 @@ def _it_administrator_fetch_rss_xml() -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -2050,7 +2069,7 @@ def _heise_fetch_feed_xml(target_url: str) -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT, allowed_url=_heise_feed_url_allowed) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -2079,7 +2098,7 @@ def _telepolis_fetch_feed_xml() -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -2129,7 +2148,7 @@ def _verge_fetch_feed_xml(target_url: str | None = None) -> str:
         },
         method="GET",
     )
-    with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with open_public_url(req, timeout=FETCH_TIMEOUT, allowed_url=_verge_feed_url_allowed) as resp:
         body = resp.read()
     for enc in ("utf-8", "iso-8859-1", "windows-1252"):
         try:
@@ -2459,11 +2478,7 @@ def _fetch_article_image_bytes(image_url: str) -> tuple[str, bytes]:
             "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
         },
     )
-    with urlopen(req, timeout=ARTICLE_IMAGE_TIMEOUT) as resp:
-        final_url = str(resp.geturl() or target).strip()
-        if not _article_image_url_allowed(final_url):
-            raise ValueError("Redirect target is not allowed for article image proxying.")
-
+    with open_public_url(req, timeout=ARTICLE_IMAGE_TIMEOUT, allowed_url=_article_image_url_allowed) as resp:
         content_type = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if not content_type.startswith("image/"):
             raise ValueError(
@@ -2884,8 +2899,7 @@ def make_handler(lm_target: str) -> type:
             if path_only == "/api/check-url":
                 parsed = urlparse(self.path)
                 qs = parse_qs(parsed.query)
-                raw_url = (qs.get("url") or [""])[0].strip()
-                target_url = unquote(raw_url)
+                target_url = (qs.get("url") or [""])[0].strip()
                 payload = check_remote_article_url(target_url)
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
@@ -2903,8 +2917,6 @@ def make_handler(lm_target: str) -> type:
                 label = _normalize_source_feed_label(raw_label)
                 raw_site_url = unquote((qs.get("site_url") or [""])[0])
                 site_url = _normalize_source_feed_site_url(raw_site_url)
-                raw_feed_url = unquote((qs.get("feed_url") or [""])[0])
-                feed_url = _normalize_source_feed_direct_url(raw_feed_url)
                 lang = _normalize_source_feed_lang((qs.get("lang") or ["en"])[0])
                 rev = (((qs.get("rev") or [""])[0]) or "").strip()[:64]
                 source_id = ((qs.get("id") or [""])[0] or "").strip()
@@ -2913,17 +2925,17 @@ def make_handler(lm_target: str) -> type:
                 except (TypeError, ValueError):
                     lim = 30
                 lim = max(1, min(30, lim))
-                if engine not in ("bing_news", "google_news", "direct_rss", "html_sections", "publisher"):
-                    err = json.dumps({"ok": False, "error": "invalid_engine"}, ensure_ascii=False).encode("utf-8")
-                    self.send_response(400)
-                    cors_headers(self)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(err)))
-                    self.end_headers()
-                    self.wfile.write(err)
-                    return
-                if not label or not site_url:
-                    err = json.dumps({"ok": False, "error": "missing_label_or_site_url"}, ensure_ascii=False).encode("utf-8")
+                source = None
+                try:
+                    if engine in ("direct_rss", "html_sections"):
+                        source = _configured_source_feed(source_id, engine, qs)
+                        label, site_url = source["displayName"], source["siteUrl"]
+                    elif engine not in ("bing_news", "google_news", "publisher"):
+                        raise ValueError("invalid_engine")
+                    elif not label or not site_url:
+                        raise ValueError("missing_label_or_site_url")
+                except ValueError as exc:
+                    err = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
                     self.send_response(400)
                     cors_headers(self)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2942,17 +2954,6 @@ def make_handler(lm_target: str) -> type:
                     derived_site = _normalize_source_feed_site(site_url)
                     if derived_site:
                         sites.append(derived_site)
-                section_urls: list[str] = []
-                seen_section_urls: set[str] = set()
-                for raw_section_url in qs.get("section_url") or []:
-                    section_url = _normalize_source_feed_section_url(unquote(raw_section_url), site_url)
-                    if section_url and section_url not in seen_section_urls:
-                        seen_section_urls.add(section_url)
-                        section_urls.append(section_url)
-                if engine == "html_sections" and not section_urls:
-                    section_url = _normalize_source_feed_section_url(site_url, site_url)
-                    if section_url:
-                        section_urls.append(section_url)
                 mkt = ((qs.get("mkt") or [""])[0] or "").strip()
                 cache_key = json.dumps(
                     {
@@ -2960,11 +2961,9 @@ def make_handler(lm_target: str) -> type:
                         "engine": engine,
                         "label": label,
                         "site_url": site_url,
-                        "feed_url": feed_url,
                         "lang": lang,
                         "limit": lim,
                         "sites": sites,
-                        "section_urls": section_urls,
                         "mkt": mkt,
                         "rev": rev,
                     },
@@ -3008,8 +3007,7 @@ def make_handler(lm_target: str) -> type:
                             description=f"{label} (via Bing News search proxy)",
                         )
                     elif engine == "direct_rss":
-                        if not feed_url:
-                            raise ValueError("missing_feed_url")
+                        feed_url = source["feedUrl"]
                         req = Request(
                             feed_url,
                             headers={
@@ -3017,11 +3015,14 @@ def make_handler(lm_target: str) -> type:
                                 "Accept": "application/rss+xml, application/xml, text/xml, */*",
                             },
                         )
-                        with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+                        with open_public_url(
+                            req, timeout=FETCH_TIMEOUT,
+                            allowed_url=lambda url: _configured_feed_url_allowed(url, source, feed_url),
+                        ) as resp:
                             xml = resp.read().decode("utf-8", errors="replace")
                         xml = _enrich_direct_rss_with_article_images(xml, feed_url)
                     elif engine == "html_sections":
-                        items = _source_feed_fetch_html_sections(label, site_url, section_urls, lim)
+                        items = _source_feed_fetch_html_sections(source, lim)
                         if not items:
                             raise RuntimeError("html_sections_empty")
                         xml = _build_source_feed_rss_xml(
@@ -3040,7 +3041,7 @@ def make_handler(lm_target: str) -> type:
                                 "Accept": "application/rss+xml, application/xml, text/xml, */*",
                             },
                         )
-                        with urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+                        with open_public_url(req, timeout=FETCH_TIMEOUT) as resp:
                             xml = resp.read().decode("utf-8", errors="replace")
                     _validate_source_feed_xml(xml)
                 except ValueError as e:

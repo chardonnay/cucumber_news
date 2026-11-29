@@ -6,7 +6,7 @@ image::docs/images/diagram-adding-news-source.png[Flow for adding a news source,
 
 === 1. Register the source
 
-Edit `js/news-sources-registry.js`:
+Edit the JSON array in `js/news-sources-registry.js`. Both the browser and the dev server read this catalog.
 
 * Add a registry row with at least `id`, `siteUrl`, `displayName`, and `language`.
 * Add `hosts` when the article URLs use aliases different from the main `siteUrl` host.
@@ -17,6 +17,7 @@ Edit `js/news-sources-registry.js`:
 ** `google_news` if you explicitly want the generic Google News RSS path
 * Add `searchSites` for `bing_news` if the publisher needs multiple host/path hints.
 * Add `feedUrl` for `direct_rss`, plus an optional `feedVersion` when you need a cache-busting revision marker.
+* For `html_sections`, register the HTTPS pages in `sectionUrls`. If a feed redirects to an HTTPS host outside its publisher domains, verify that provider and add the exact hostname to `feedRedirectHosts`.
 
 Use a stable `id` (snake_case matches existing entries, e.g. `it_administrator`).
 
