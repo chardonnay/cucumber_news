@@ -16,7 +16,7 @@ Unless noted, routes are intended for *local development* on the same origin as 
 
 |`/api/article-image`
 |GET
-|Same-origin proxy for remote article images / thumbnails (`url` query).
+|Same-origin proxy for article images and thumbnails on approved publisher and CDN hosts (`url` query).
 
 |`/api/heise-feed`
 |GET
@@ -72,7 +72,7 @@ Unless noted, routes are intended for *local development* on the same origin as 
 
 |`/api/check-url`
 |GET
-|Checks alternative links from registered publishers (`url` query). The server keeps links from other sites without probing them.
+|Checks alternative links from registered publisher hosts and their configured aliases (`url` query). The server keeps links from other hosts without probing them.
 
 |`/api/search-news`
 |GET
