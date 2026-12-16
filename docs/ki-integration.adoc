@@ -13,7 +13,9 @@ image::docs/images/diagram-ki-integration.png[AI integration data flow,width=800
 Enable *REST via same page origin* in settings when using `scripts/dev_server.py` so the browser does not call LM Studio cross-origin (avoids `OPTIONS` preflight failures on many LM Studio builds).
 The *Reasoning* controls are only shown in *LM Studio REST v1* mode. In *OpenAI-compatible* and *Anthropic* modes that settings block is hidden because this app does not send the LM Studio-specific `reasoning` field there.
 
-API tokens are held in memory for the lifetime of the page. Enter the token again after reloading or opening a new tab.
+On HTTPS or localhost, API tokens are encrypted with AES-GCM and restored after a browser restart in the same profile at the same address. To remove a saved token, clear the token field and save. Older cleartext entries are deleted on startup.
+
+The browser stores the encryption key as a non-exportable Web Crypto key. Scripts running on the app's origin can still use the key, and the browser profile needs to remain protected. When Web Crypto encryption is unavailable, the token stays in memory until the page reloads.
 
 === Model selection (settings)
 

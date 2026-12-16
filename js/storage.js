@@ -354,21 +354,52 @@ class NewsStorage {
     }
 
     // Save user settings
-    async saveSettings(settings) {
+    async saveSettings(settings, lmApiToken) {
+        let credential;
+        if (lmApiToken) {
+            const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(lmApiToken));
+            credential = { key: 'aiCredential', value: { cryptoKey: key, iv, ciphertext } };
+        }
+
         return new Promise((resolve, reject) => {
             const transaction = this.db.transaction(['settings'], 'readwrite');
             const store = transaction.objectStore('settings');
 
-            Object.entries(settings).forEach(([key, value]) => {
-                if (value === undefined || key === 'lmApiToken') {
-                    return;
-                }
-                store.put({ key, value });
-            });
-
             transaction.oncomplete = () => resolve(true);
-            transaction.onerror = () => reject(transaction.error);
+            transaction.onabort = () => reject(transaction.error);
+            try {
+                if (credential) {
+                    store.put(credential);
+                } else if (lmApiToken === '') {
+                    store.delete('aiCredential');
+                }
+                for (const [key, value] of Object.entries(settings)) {
+                    if (value !== undefined && key !== 'lmApiToken' && key !== 'aiCredential') {
+                        store.put({ key, value });
+                    }
+                }
+            } catch (error) {
+                transaction.abort();
+                reject(error);
+            }
         });
+    }
+
+    async getLmApiToken() {
+        const row = await new Promise((resolve, reject) => {
+            const transaction = this.db.transaction(['settings'], 'readonly');
+            const request = transaction.objectStore('settings').get('aiCredential');
+            request.onsuccess = () => resolve(request.result);
+            transaction.onabort = () => reject(transaction.error);
+        });
+        if (!row) {
+            return '';
+        }
+        const { cryptoKey, iv, ciphertext } = row.value;
+        const token = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, cryptoKey, ciphertext);
+        return new TextDecoder().decode(token);
     }
 
     // Get user settings

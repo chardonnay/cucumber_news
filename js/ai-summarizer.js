@@ -1028,7 +1028,7 @@ class AISummarizer {
     }
 
     /**
-     * @param {string} [tokenOverride] If set, used instead of `localStorage` (e.g. unsaved KI settings modal).
+     * @param {string} [tokenOverride] If set, overrides the active API token (e.g. unsaved KI settings modal).
      * @param {string} [requestUrlForNgrokHint] If set, used to detect ngrok (unsaved server URL in settings UI).
      */
     buildLmRestGetHeaders(tokenOverride, requestUrlForNgrokHint) {

@@ -3322,8 +3322,8 @@
 
             <div class="setting-group">
                 <label for="lmApiToken" class="setting-label">API-Token (optional)</label>
-                <input type="password" id="lmApiToken" class="setting-input" placeholder="Nur wenn LM Studio „Require Authentication“ nutzt" autocomplete="off" aria-describedby="lmApiTokenLifetime">
-                <p id="lmApiTokenLifetime" class="modal-hint">Nach dem Neuladen der Seite muss der Token erneut eingegeben werden.</p>
+                <input type="password" id="lmApiToken" class="setting-input" placeholder="Nur wenn LM Studio „Require Authentication“ nutzt" autocomplete="off" aria-describedby="lmApiTokenHint">
+                <p id="lmApiTokenHint" class="modal-hint">Über HTTPS oder localhost wird der Token verschlüsselt in diesem Browserprofil gespeichert. Zum Löschen Feld leeren und speichern.</p>
             </div>
 
             <div class="setting-group">
@@ -3814,7 +3814,7 @@
         } catch (e) { /* ignore */ }
     </script>
     <!-- Application Scripts -->
-    <script src="js/storage.js?v=security20261216"></script>
+    <script src="js/storage.js?v=api-token-storage20261216"></script>
     <script src="js/news-sources-registry.js?v=availableproviders20261103a"></script>
     <script src="js/news-scraper.js?v=security20261216"></script>
     <script src="js/ki-stats.js?v=kimodelhover20260426a"></script>
@@ -3823,7 +3823,7 @@
     <script src="js/youtube-related.js"></script>
     <script src="js/article-translation.js?v=titletranslate20260417b"></script>
     <script src="js/article-exporter.js?v=security20261216"></script>
-    <script src="js/app.js?v=security20261216"></script>
+    <script src="js/app.js?v=api-token-storage20261216"></script>
     
 </body>
 </html>

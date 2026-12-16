@@ -923,6 +923,11 @@ class App {
 
             // Load user settings
             await this.loadSettings();
+            try {
+                this.summarizer.lmApiToken = await this.storage.getLmApiToken();
+            } catch (_) {
+                this.showStatus('Der gespeicherte API-Token konnte nicht geladen werden.', true);
+            }
             this.clearArticleTranslationCookieIfDisabled();
             await this.loadArticleFlags();
             await this.purgeHiddenArticlesFromNewsCache();
@@ -4840,8 +4845,12 @@ class App {
                 if (ki.api_token_placeholder) {
                     this._i18nKiApiTokenPlaceholder = ki.api_token_placeholder;
                 }
-                if (ki.api_token_lifetime) {
-                    document.getElementById('lmApiTokenLifetime').textContent = ki.api_token_lifetime;
+                const tokenHint = document.getElementById('lmApiTokenHint');
+                if (tokenHint && ki.api_token_storage) {
+                    tokenHint.textContent = ki.api_token_storage;
+                }
+                if (ki.api_token_temporary) {
+                    this._i18nKiApiTokenTemporary = ki.api_token_temporary;
                 }
                 if (ki.hint_rest) {
                     this._i18nKiHintRest = ki.hint_rest;
@@ -13374,6 +13383,7 @@ class App {
         const lmModel = (this.elements.lmModel.value || '').trim();
         const lmModelSelectionMode = lmModel ? 'manual' : 'auto';
         const lmApiToken = this.elements.lmApiToken?.value.trim() ?? this.summarizer.getLmApiToken();
+        const canStoreToken = Boolean(window.crypto?.subtle);
         const restSameOrigin =
             mode === 'lm_rest_v1' && this.elements.restSameOrigin
                 ? this.elements.restSameOrigin.checked === true
@@ -13459,80 +13469,6 @@ class App {
             ? App.normalizeAlternativeLinksDomainBlacklist(this.elements.alternativeLinksBlacklist.value)
             : App.normalizeAlternativeLinksDomainBlacklist(this.settings?.alternativeLinksDomainBlacklist);
 
-        try {
-            localStorage.setItem('heise_ki_api_mode', mode);
-            localStorage.setItem('heise_api_base', apiBaseUrl);
-            localStorage.setItem('heise_lm_rest_root', lmRestRoot);
-            localStorage.setItem('heise_anthropic_api_base', anthropicApiBaseUrl);
-            localStorage.setItem('heise_lm_model', lmModel);
-            localStorage.setItem('heise_lm_model_selection_mode', lmModelSelectionMode);
-            try {
-                sessionStorage.removeItem('heise_lm_resolved_model_id');
-                sessionStorage.removeItem('heise_anthropic_resolved_model_id');
-            } catch (_) {
-                /* ignore */
-            }
-            localStorage.setItem('heise_summary_cache_days', String(summaryCacheDays));
-            localStorage.setItem('heise_summary_concurrency', String(summaryConcurrencySaved));
-            localStorage.setItem('heise_ki_request_timeout_sec', String(summaryRequestTimeoutSaved));
-            localStorage.setItem('heise_reasoning', reasoningLevelForStorage);
-            localStorage.setItem('heise_reasoning_enabled', reasoningEnabled ? '1' : '0');
-
-            try {
-                localStorage.setItem('heise_alternative_links_count', String(alternativeLinksCount));
-            } catch (_) {
-                /* ignore */
-            }
-            try {
-                localStorage.setItem('heise_web_search_engine', webSearchEngineSaved);
-            } catch (_) {
-                /* ignore */
-            }
-
-            try {
-                localStorage.setItem('heise_alternative_links_display_mode', alternativeLinksDisplayModeSaved);
-            } catch (_) {
-                /* ignore */
-            }
-            try {
-                localStorage.setItem(
-                    'heise_forum_entries_discovery_mode',
-                    forumEntriesDiscoveryModeSaved
-                );
-            } catch (_) {
-                /* ignore */
-            }
-            try {
-                localStorage.setItem(
-                    'heise_youtube_suggestions_discovery_mode',
-                    youtubeSuggestionsDiscoveryModeSaved
-                );
-            } catch (_) {
-                /* ignore */
-            }
-            try {
-                localStorage.setItem('heise_alternative_links_blacklist', alternativeLinksDomainBlacklistSaved);
-            } catch (_) {
-                /* ignore */
-            }
-
-            const summaryLangMode =
-                this.elements.summaryLangMode && this.elements.summaryLangMode.value === 'browser'
-                    ? 'browser'
-                    : 'site';
-            localStorage.setItem('heise_summary_lang_mode', summaryLangMode);
-            localStorage.setItem('heise_summary_style', summaryStyleSaved);
-            localStorage.setItem('heise_summary_style_custom', summaryStyleCustomSaved);
-            localStorage.setItem('heise_rest_same_origin', restSameOrigin ? '1' : '0');
-            try {
-                localStorage.setItem('heise_rest_same_origin_manual', '1');
-            } catch (_) {
-                /* ignore */
-            }
-        } catch (e) {
-            console.warn('localStorage:', e);
-        }
-
         const selectedCategories = Array.isArray(this.selectedCategories) ? [...this.selectedCategories] : [];
 
         const enabledHeiseMagazinesKi = App.normalizeEnabledHeiseMagazines(
@@ -13578,7 +13514,78 @@ class App {
         };
 
         try {
-            await this.storage.saveSettings(settings);
+            await this.storage.saveSettings(settings, canStoreToken ? lmApiToken : '');
+
+            try {
+                localStorage.setItem('heise_ki_api_mode', mode);
+                localStorage.setItem('heise_api_base', apiBaseUrl);
+                localStorage.setItem('heise_lm_rest_root', lmRestRoot);
+                localStorage.setItem('heise_anthropic_api_base', anthropicApiBaseUrl);
+                localStorage.setItem('heise_lm_model', lmModel);
+                localStorage.setItem('heise_lm_model_selection_mode', lmModelSelectionMode);
+                try {
+                    sessionStorage.removeItem('heise_lm_resolved_model_id');
+                    sessionStorage.removeItem('heise_anthropic_resolved_model_id');
+                } catch (_) {
+                    /* ignore */
+                }
+                localStorage.setItem('heise_summary_cache_days', String(summaryCacheDays));
+                localStorage.setItem('heise_summary_concurrency', String(summaryConcurrencySaved));
+                localStorage.setItem('heise_ki_request_timeout_sec', String(summaryRequestTimeoutSaved));
+                localStorage.setItem('heise_reasoning', reasoningLevelForStorage);
+                localStorage.setItem('heise_reasoning_enabled', reasoningEnabled ? '1' : '0');
+
+                try {
+                    localStorage.setItem('heise_alternative_links_count', String(alternativeLinksCount));
+                } catch (_) {
+                    /* ignore */
+                }
+                try {
+                    localStorage.setItem('heise_web_search_engine', webSearchEngineSaved);
+                } catch (_) {
+                    /* ignore */
+                }
+
+                try {
+                    localStorage.setItem('heise_alternative_links_display_mode', alternativeLinksDisplayModeSaved);
+                } catch (_) {
+                    /* ignore */
+                }
+                try {
+                    localStorage.setItem(
+                        'heise_forum_entries_discovery_mode',
+                        forumEntriesDiscoveryModeSaved
+                    );
+                } catch (_) {
+                    /* ignore */
+                }
+                try {
+                    localStorage.setItem(
+                        'heise_youtube_suggestions_discovery_mode',
+                        youtubeSuggestionsDiscoveryModeSaved
+                    );
+                } catch (_) {
+                    /* ignore */
+                }
+                try {
+                    localStorage.setItem('heise_alternative_links_blacklist', alternativeLinksDomainBlacklistSaved);
+                } catch (_) {
+                    /* ignore */
+                }
+
+                localStorage.setItem('heise_summary_lang_mode', settings.summaryLangMode);
+                localStorage.setItem('heise_summary_style', summaryStyleSaved);
+                localStorage.setItem('heise_summary_style_custom', summaryStyleCustomSaved);
+                localStorage.setItem('heise_rest_same_origin', restSameOrigin ? '1' : '0');
+                try {
+                    localStorage.setItem('heise_rest_same_origin_manual', '1');
+                } catch (_) {
+                    /* ignore */
+                }
+            } catch (e) {
+                console.warn('localStorage:', e);
+            }
+
             this.summarizer.lmApiToken = lmApiToken;
             this.settings = settings;
             App.syncHeiseMagazineFeedMirror(this.settings.enabledHeiseMagazines);
@@ -13635,7 +13642,9 @@ class App {
 
             this.closeSettingsModal();
             this.showStatus(
-                'KI-Server gespeichert. Test: bei einer Meldung „Zusammenfassung anzeigen“ klicken.'
+                lmApiToken && !canStoreToken
+                    ? this._i18nKiApiTokenTemporary || 'Der API-Token gilt nur bis zum Neuladen. Für dauerhaftes Speichern HTTPS oder localhost verwenden.'
+                    : 'KI-Server gespeichert. Test: bei einer Meldung „Zusammenfassung anzeigen“ klicken.'
             );
         } catch (error) {
             console.error('Error saving settings:', error);
