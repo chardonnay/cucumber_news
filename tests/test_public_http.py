@@ -121,6 +121,66 @@ class PublicHTTPTests(unittest.TestCase):
             [("HEAD", url), ("GET", url)],
         )
 
+    def test_article_probe_uses_configured_origins_for_head_and_range_get(self):
+        url = "https://www.bbc.co.uk/news/test-fixture?q=one%2Ftwo"
+        alternate = "https://www.bbc.com/news/test-fixture?q=one%2Ftwo"
+        reply = addinfourl(BytesIO(b"x"), Message(), alternate, 206)
+        with patch.object(public_http._OPENER, "open", side_effect=[
+            response_error(url, 405), response_error(url, 302, alternate), reply,
+        ]) as transport:
+            result = dev_server.check_remote_article_url(url.replace(".co.uk/", ".co.uk:443/"))
+        self.assertEqual(result, {"drop": False, "status": 206})
+        requests = [call.args[0] for call in transport.call_args_list]
+        self.assertEqual(
+            [(req.get_method(), req.full_url) for req in requests],
+            [("HEAD", url), ("GET", url), ("GET", alternate)],
+        )
+        self.assertEqual(requests[-1].get_header("Range"), "bytes=0-0")
+
+    def test_article_probe_rejects_unlisted_subdomains_and_invalid_authorities(self):
+        with patch.object(public_http._OPENER, "open") as transport:
+            for url in (
+                "https://unregistered.heise.de/test-fixture",
+                "https://user@www.heise.de/test-fixture",
+                "https://www.heise.de:8443/test-fixture",
+            ):
+                with self.subTest(url=url):
+                    self.assertFalse(dev_server.check_remote_article_url(url)["drop"])
+            transport.assert_not_called()
+
+    def test_feed_requests_keep_fixed_origins_and_category_paths(self):
+        cases = (
+            (dev_server._heise_fetch_feed_xml, "_heise_feed_cache_by_url", "https://www.heise.de/ct/feed.xml"),
+            (dev_server._verge_fetch_feed_xml, "_verge_feed_cache_by_url",
+             "https://www.theverge.com/rss/tech/index.xml"),
+        )
+        for fetch, cache, url in cases:
+            with (
+                self.subTest(url=url),
+                patch.object(dev_server, cache, {}),
+                patch.object(public_http._OPENER, "open", return_value=BytesIO(b"<feed/>")) as transport,
+            ):
+                self.assertEqual(fetch(url), "<feed/>")
+                self.assertEqual(transport.call_args.args[0].full_url, url)
+                self.assertEqual(fetch(url), "<feed/>")
+                transport.assert_called_once()
+
+    def test_image_requests_keep_configured_cdn_and_query(self):
+        url = "https://heise.cloudimg.io/test-fixture.png?width=160&ref=one%2Ftwo"
+        headers = Message()
+        headers["Content-Type"] = "image/png"
+        reply = addinfourl(BytesIO(b"image fixture"), headers, url, 200)
+        with patch.object(public_http._OPENER, "open", return_value=reply) as transport:
+            supplied = url.replace(".io/", ".io:443/")
+            self.assertEqual(dev_server._fetch_article_image_bytes(supplied), ("image/png", b"image fixture"))
+            self.assertEqual(transport.call_args.args[0].full_url, url)
+
+    def test_image_rejects_unlisted_subdomain_before_fetch(self):
+        with patch.object(public_http._OPENER, "open") as transport:
+            with self.assertRaises(ValueError):
+                dev_server._fetch_article_image_bytes("https://unregistered.heise.de/test-fixture.png")
+            transport.assert_not_called()
+
     def test_comments_use_canonical_publisher_origins_and_keep_path_and_query(self):
         cases = (
             ("https://heise.de:443/test-fixture?q=one%2Ftwo", "https://www.heise.de/test-fixture?q=one%2Ftwo"),
