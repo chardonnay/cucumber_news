@@ -12,6 +12,11 @@ const DEFAULT_OPENAI_API_BASE = 'http://127.0.0.1:1234/v1';
 const DEFAULT_LM_REST_ROOT = 'http://127.0.0.1:1234';
 const DEFAULT_ANTHROPIC_API_BASE = 'https://api.anthropic.com/v1';
 const ANTHROPIC_API_VERSION = '2023-06-01';
+const CHINESE_SUMMARY_LANGUAGES = new Set([
+    'zh', 'zho', 'chi', 'cmn', 'yue', 'gan', 'hak', 'hsn', 'nan', 'wuu',
+    'cdo', 'cjy', 'cpx', 'czh', 'czo', 'mnp', 'lzh'
+]);
+const JAPANESE_SUMMARY_LANGUAGES = new Set(['ja', 'jpn']);
 
 class AISummarizer {
     constructor() {
@@ -96,7 +101,11 @@ class AISummarizer {
             if (kCanon) {
                 const entry = await this.storage.getSummaryWithMeta(kCanon);
                 if (entry && typeof entry.summary === 'string' && entry.summary.trim()) {
-                    return { entry, storageKey: kCanon };
+                    const hasInvalidScript = this.getKiApiMode() === 'lm_rest_v1' &&
+                        AISummarizer.hasUnexpectedHanCharacters(entry.summary, this.resolveOutputLanguageCode(kCanon));
+                    if (!hasInvalidScript) {
+                        return { entry, storageKey: kCanon };
+                    }
                 }
             }
         } catch (e) {
@@ -2003,6 +2012,24 @@ class AISummarizer {
         return AISummarizer.siteLanguageFromArticleUrl(articleUrl);
     }
 
+    static hasUnexpectedHanCharacters(summary, lang) {
+        if (CHINESE_SUMMARY_LANGUAGES.has(lang) || !/\p{Script=Han}/u.test(summary)) {
+            return false;
+        }
+        // Japanese kanji share the Han script. Kana in the prose distinguishes normal Japanese usage.
+        return !JAPANESE_SUMMARY_LANGUAGES.has(lang) || !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(summary);
+    }
+
+    static summaryScriptInstruction(lang) {
+        if (CHINESE_SUMMARY_LANGUAGES.has(lang)) {
+            return '';
+        }
+        if (JAPANESE_SUMMARY_LANGUAGES.has(lang)) {
+            return 'Use standard Japanese spelling with kana and kanji. Translate Chinese wording into natural Japanese.';
+        }
+        return 'Use the standard script of the requested language. Translate foreign wording and transliterate names as needed. Do not include Chinese Han characters, even inside words.';
+    }
+
     /**
      * Typical publication language for known feeds (used when summary language mode is `site`).
      * @param {string} articleUrl
@@ -2083,17 +2110,18 @@ Quelle: ${source}
 URL: ${url}
 
 Wichtig für die Ausgabe:
-- Nur der fertige Zusammenfassungstext auf Deutsch.
+- Nur der fertige Zusammenfassungstext in natürlichem Deutsch und lateinischer Schrift. Übersetze fremdsprachige Ausdrücke ins Deutsche und schreibe Eigennamen bei Bedarf in lateinischer Umschrift.
 - Stil: ${styleInstruction}
 - Kein „Thinking Process“, keine Zwischenüberlegungen, keine nummerierten Arbeitsschritte, kein Englisch, keine Meta-Kommentare (z. B. „Attempt“, „Critique“, „Final Review“).
 - Keine Einleitung wie „Hier ist die Zusammenfassung:“ — beginne direkt mit dem ersten Satz der Meldung.`;
 
             const systemContent =
-                `Du bist ein professioneller Nachrichten-Zusammenfasser für ein deutsches Publikum. Liefere ausschließlich den lesbaren Zusammenfassungstext auf Deutsch — niemals interne Denkprozesse, Entwürfe oder zweisprachige Analysen. ${styleInstruction}`;
+                `Du bist ein professioneller Nachrichten-Zusammenfasser für ein deutsches Publikum. Liefere ausschließlich den lesbaren Zusammenfassungstext auf Deutsch in lateinischer Schrift. Verwende deutsche Formulierungen und gib keine internen Denkprozesse oder Entwürfe aus. ${styleInstruction}`;
 
-            return { prompt, systemContent };
+            return { prompt, systemContent, lang };
         }
 
+        const scriptInstruction = AISummarizer.summaryScriptInstruction(lang);
         if (lang === 'en') {
             const prompt = `Write a concise summary in English (3–4 sentences max) for this news item:
 
@@ -2109,9 +2137,9 @@ Output rules:
 - Do not start with “Here is the summary:” — begin directly with the first sentence.`;
 
             const systemContent =
-                `You are a professional news summarizer for an English-speaking audience. Output only the readable summary in English — never internal reasoning, drafts, or bilingual commentary. ${styleInstruction}`;
+                `You are a professional news summarizer for an English-speaking audience. Output only the readable summary in English — never internal reasoning, drafts, or bilingual commentary. ${scriptInstruction} ${styleInstruction}`;
 
-            return { prompt, systemContent };
+            return { prompt, systemContent, lang };
         }
 
         const langName = this.formatLanguageNameForPrompt(lang);
@@ -2128,9 +2156,13 @@ Output rules:
 - No chain-of-thought, no numbered drafts, no meta-commentary.
 - Do not preface with a label like “Summary:” — start with the first sentence of the summary.`;
 
-        const systemContent = `You are a professional news summarizer. Output only the final summary text entirely in ${langName} — never internal reasoning or mixed-language drafts. ${styleInstruction}`;
+        const systemContent = [
+            `You are a professional news summarizer. Output only the final summary text entirely in ${langName} — never internal reasoning or mixed-language drafts.`,
+            scriptInstruction,
+            styleInstruction
+        ].filter(Boolean).join(' ');
 
-        return { prompt, systemContent };
+        return { prompt, systemContent, lang };
     }
 
     /**
@@ -2429,7 +2461,7 @@ Output rules:
     async _summarizeLmRestV1(url, title, description) {
         const chatUrl = this.getLmRestChatUrl();
         const hintBase = this.getEffectiveServerUrlForHints();
-        const { prompt, systemContent } = this.buildPromptPayload(url, title, description);
+        const { prompt, systemContent, lang } = this.buildPromptPayload(url, title, description);
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.getKiRequestTimeoutMs());
@@ -2450,7 +2482,7 @@ Output rules:
             model: modelName,
             input: String(prompt),
             system_prompt: String(systemContent),
-            temperature: 0.7,
+            temperature: CHINESE_SUMMARY_LANGUAGES.has(lang) ? 0.7 : 0.2,
             /** Reasoning models may spend the whole budget on `type: "reasoning"`; need headroom for a final `message` */
             max_output_tokens: MAX_SUMMARY_OUTPUT_TOKENS,
             stream: false,
@@ -2501,14 +2533,21 @@ Output rules:
             return { response, data };
         };
 
-        const t0 = performance.now();
-        const recordArticleStats = (dataPayload, fallbackModelName = '') => {
+        const requireOk = (response, data) => {
+            if (!response.ok) {
+                const detail = data.error?.message || data.message || JSON.stringify(data);
+                console.error('KI HTTP-Fehler (LM REST):', response.status, detail);
+                throw new Error(`API ${response.status}: ${detail}`);
+            }
+        };
+
+        const recordArticleStats = (dataPayload, startedAt) => {
             try {
                 if (typeof KiStats !== 'undefined' && KiStats.recordArticleSummary) {
                     KiStats.recordArticleSummary({
-                        durationMs: Math.round(performance.now() - t0),
+                        durationMs: Math.round(performance.now() - startedAt),
                         usage: AISummarizer.extractUsageFromChatResponse(dataPayload),
-                        model: AISummarizer.extractModelNameFromChatResponse(dataPayload, fallbackModelName)
+                        model: AISummarizer.extractModelNameFromChatResponse(dataPayload, modelName)
                     });
                 }
             } catch (_) {
@@ -2517,27 +2556,19 @@ Output rules:
         };
 
         try {
-            let { response, data } = await doLmRestFetch(baseBody);
+            const startedAt = performance.now();
+            let requestBody = baseBody;
+            let { response, data } = await doLmRestFetch(requestBody);
 
-            // If API rejected reasoning field (model doesn't support it), retry without reasoning
-            if (!response.ok && response.status === 400) {
+            if (response.status === 400 && 'reasoning' in requestBody) {
                 const detail = data.error?.message || data.message || JSON.stringify(data);
                 if (/reasoning/i.test(String(detail))) {
-                    // Only retry if reasoning was originally included in the request
-                    if ('reasoning' in baseBody) {
-                        console.warn('KI: LM REST lehnte reasoning-Parameter ab (Modell unterstützt kein Reasoning), wiederhole ohne Feld.');
-                        ({ response, data } = await doLmRestFetch(strippedBody));
-                    } else {
-                        // Reasoning was already excluded, so the error is unexpected
-                        console.error('KI: LM REST lehnte Anfrage ab, obwohl reasoning deaktiviert war:', detail);
-                    }
-                }
-                if (!response.ok) {
-                    const detail2 = data.error?.message || data.message || JSON.stringify(data);
-                    console.error('KI HTTP-Fehler (LM REST):', response.status, detail2);
-                    throw new Error(`API ${response.status}: ${detail2}`);
+                    console.warn('KI: LM REST lehnte reasoning-Parameter ab, wiederhole ohne Feld.');
+                    requestBody = strippedBody;
+                    ({ response, data } = await doLmRestFetch(requestBody));
                 }
             }
+            requireOk(response, data);
 
             const extractRaw = (payload) => {
                 const textRaw = AISummarizer.extractLmRestV1MessageText(payload);
@@ -2545,29 +2576,44 @@ Output rules:
             };
 
             let rawText = extractRaw(data);
-            if (rawText) {
-                recordArticleStats(data, modelName);
-                return this._packageSummaryResult(rawText);
-            }
-
-            if (AISummarizer.lmRestHasOnlyReasoningOutput(data)) {
+            if (!rawText && AISummarizer.lmRestHasOnlyReasoningOutput(data)) {
                 console.warn('KI: Nur Reasoning in output, wiederhole ohne reasoning-Feld.');
-                ({ response, data } = await doLmRestFetch(strippedBody));
-                if (!response.ok) {
-                    const detail3 = data.error?.message || data.message || JSON.stringify(data);
-                    console.error('KI HTTP-Fehler (LM REST):', response.status, detail3);
-                    throw new Error(`API ${response.status}: ${detail3}`);
-                }
+                requestBody = strippedBody;
+                ({ response, data } = await doLmRestFetch(requestBody));
+                requireOk(response, data);
                 rawText = extractRaw(data);
-                if (rawText) {
-                    recordArticleStats(data, modelName);
-                    return this._packageSummaryResult(rawText);
-                }
-                if (AISummarizer.lmRestHasOnlyReasoningOutput(data)) {
+                if (!rawText && AISummarizer.lmRestHasOnlyReasoningOutput(data)) {
                     throw new Error(
                         'Die KI lieferte nur interne Reasoning-Ausgaben, keine öffentliche Zusammenfassung. Bitte „Neu erstellen“ oder in LM Studio Reasoning deaktivieren / ein anderes Modell wählen.'
                     );
                 }
+            }
+
+            if (rawText) {
+                recordArticleStats(data, startedAt);
+                const result = this._packageSummaryResult(rawText);
+                if (!AISummarizer.hasUnexpectedHanCharacters(result.summary, lang)) {
+                    return result;
+                }
+
+                const retryInstruction = lang === 'de'
+                    ? 'Erstelle die Zusammenfassung erneut aus den obigen Artikeldaten. Die vorige Ausgabe enthielt chinesische Schriftzeichen. Verwende durchgehend deutsche Wörter in lateinischer Schrift, auch mitten in zusammengesetzten Wörtern. Übersetze fremdsprachige Ausdrücke ins Deutsche.'
+                    : `Rewrite the summary from the article above. ${AISummarizer.summaryScriptInstruction(lang)}`;
+                const retryStartedAt = performance.now();
+                const retry = await doLmRestFetch({
+                    ...requestBody,
+                    input: `${prompt}\n\n${retryInstruction}`
+                });
+                requireOk(retry.response, retry.data);
+                const retryText = extractRaw(retry.data);
+                if (retryText) {
+                    recordArticleStats(retry.data, retryStartedAt);
+                    const retryResult = this._packageSummaryResult(retryText);
+                    if (!AISummarizer.hasUnexpectedHanCharacters(retryResult.summary, lang)) {
+                        return retryResult;
+                    }
+                }
+                throw new Error('Das Modell hat auch beim zweiten Versuch keine Zusammenfassung in der vorgesehenen Schrift geliefert. Bitte „Neu erstellen“ wählen');
             }
 
             try {
