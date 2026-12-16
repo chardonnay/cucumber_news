@@ -10,6 +10,16 @@ const title = 'Vorfall in einer Kita in Florida';
 const mixedSummary = 'Der Vorfall zeigt die Gefahren des自由enkontakts und mögliche failures in der Aufsicht.';
 const germanSummary = 'Der Vorfall zeigt die Gefahren des freien Kontakts und mögliche Fehler in der Aufsicht.';
 
+test('only Bing hosts are treated as Bing search pages', () => {
+    const window = {};
+    runInNewContext(source, { window, URL });
+    const { isPlausibleArticleUrl } = window.AISummarizer;
+    assert.equal(isPlausibleArticleUrl('https://bing.com/search?q=news'), false);
+    assert.equal(isPlausibleArticleUrl('https://www.bing.com./search?q=news'), false);
+    assert.equal(isPlausibleArticleUrl('https://bing.com/news/article'), true);
+    assert.equal(isPlausibleArticleUrl('https://readingbing.com/search/index'), true);
+});
+
 function lmMessage(content) {
     return Response.json({ output: [
         { type: 'reasoning', content: '内部推理' },

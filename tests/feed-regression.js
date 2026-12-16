@@ -40,6 +40,13 @@ async function runFeedRegressionChecks() {
         assert(rows.length === 1 && rows[0].url === url
             && rows[0].publishedMs === Date.parse(date), 'Atom article was lost or changed');
     });
+    await check('Feed descriptions keep formatted text and decode HTML entities', () => {
+        const rows = scraper.parseFeed(`<rss><channel><item><title>${title}</title>
+            <link>${url}</link><description><![CDATA[<p>A &amp; <em>B</em></p>]]></description>
+            </item></channel></rss>`);
+        assert(rows.length === 1 && rows[0].description === 'A & B',
+            'Feed description did not normalize to plain text');
+    });
     await check('RSS 1.0 preserves the Dublin Core publication date', () => {
         const rows = scraper.parseFeed(`<rdf:RDF
             xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
