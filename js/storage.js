@@ -360,7 +360,7 @@ class NewsStorage {
             const store = transaction.objectStore('settings');
 
             Object.entries(settings).forEach(([key, value]) => {
-                if (value === undefined) {
+                if (value === undefined || key === 'lmApiToken') {
                     return;
                 }
                 store.put({ key, value });
@@ -421,8 +421,6 @@ class NewsStorage {
             anthropicApiBaseUrl: 'https://api.anthropic.com/v1',
             /** openai | lm_rest_v1 | anthropic */
             kiApiMode: 'lm_rest_v1',
-            /** Optional Bearer token for LM/OpenAI-compatible APIs; required x-api-key for Anthropic */
-            lmApiToken: '',
             /** REST calls to same origin as page (dev_server.py) — avoids browser OPTIONS to LM Studio */
             restSameOrigin: false,
             /** LM Studio / local model id when lmModelSelectionMode is manual; empty = use loaded model */
@@ -486,13 +484,13 @@ class NewsStorage {
         };
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction(['settings'], 'readonly');
+            const transaction = this.db.transaction(['settings'], 'readwrite');
             const store = transaction.objectStore('settings');
-            const keys = Object.keys(defaults);
             const settings = { ...defaults };
 
-            let completed = 0;
-            keys.forEach((key) => {
+            // Remove the token persisted by older releases.
+            store.delete('lmApiToken');
+            Object.keys(defaults).forEach((key) => {
                 const request = store.get(key);
                 request.onsuccess = () => {
                     const row = request.result;
@@ -502,13 +500,10 @@ class NewsStorage {
                         const v = row.value;
                         settings[key] = v === undefined ? defaults[key] : v;
                     }
-                    completed += 1;
-                    if (completed === keys.length) {
-                        resolve(settings);
-                    }
                 };
-                request.onerror = () => reject(request.error);
             });
+            transaction.oncomplete = () => resolve(settings);
+            transaction.onabort = () => reject(transaction.error);
         });
     }
 

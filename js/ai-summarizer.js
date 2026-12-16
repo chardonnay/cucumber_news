@@ -23,6 +23,7 @@ class AISummarizer {
         /** @type {NewsStorage} Set by App after `storage.init()` so summaries use the same IndexedDB connection. */
         this.storage = new NewsStorage();
         this.completionPromises = {};
+        this.lmApiToken = '';
     }
 
     /** Ensures IndexedDB is open (App normally assigns an already-initialized `NewsStorage`). */
@@ -538,12 +539,12 @@ class AISummarizer {
         }
         try {
             const u = new URL(s);
-            const h = u.hostname.toLowerCase();
+            const h = u.hostname.toLowerCase().replace(/\.$/, '');
             const path = `${u.pathname}${u.search}`;
             if ((h === 'www.google.com' || h.endsWith('.google.com')) && path.includes('/search')) {
                 return false;
             }
-            if (h.endsWith('bing.com') && path.includes('/search')) {
+            if ((h === 'bing.com' || h.endsWith('.bing.com')) && path.includes('/search')) {
                 return false;
             }
             if (h === 'duckduckgo.com' && (u.pathname === '/' || u.pathname === '') && u.searchParams.has('q')) {
@@ -958,12 +959,7 @@ class AISummarizer {
     }
 
     getLmApiToken() {
-        try {
-            const t = localStorage.getItem('heise_lm_api_token');
-            return t && t.trim() ? t.trim() : '';
-        } catch (_) {
-            return '';
-        }
+        return this.lmApiToken;
     }
 
     /** @param {unknown} raw */

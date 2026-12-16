@@ -420,7 +420,7 @@
                 return 'Keine Daten';
             }
             return clean
-                .replace(/\|/g, '\\|')
+                .replace(/[\\|]/g, (char) => char === '|' ? '&#124;' : '&#92;')
                 .replace(/\n/g, ' +\n');
         }
 

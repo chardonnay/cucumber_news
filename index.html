@@ -3322,7 +3322,8 @@
 
             <div class="setting-group">
                 <label for="lmApiToken" class="setting-label">API-Token (optional)</label>
-                <input type="password" id="lmApiToken" class="setting-input" placeholder="Nur wenn LM Studio „Require Authentication“ nutzt" autocomplete="off">
+                <input type="password" id="lmApiToken" class="setting-input" placeholder="Nur wenn LM Studio „Require Authentication“ nutzt" autocomplete="off" aria-describedby="lmApiTokenLifetime">
+                <p id="lmApiTokenLifetime" class="modal-hint">Nach dem Neuladen der Seite muss der Token erneut eingegeben werden.</p>
             </div>
 
             <div class="setting-group">
@@ -3795,7 +3796,7 @@
     </footer>
 
     <!-- DOMPurify für XSS-Schutz bei komplexer HTML-Generierung -->
-    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+    <script src="js/vendor/dompurify/purify.min.js?v=3.5.1"></script>
     <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
     <script>
         try {
@@ -3813,16 +3814,16 @@
         } catch (e) { /* ignore */ }
     </script>
     <!-- Application Scripts -->
-    <script src="js/storage.js?v=favoritesbgrefresh20260623a"></script>
+    <script src="js/storage.js?v=security20261216"></script>
     <script src="js/news-sources-registry.js?v=availableproviders20261103a"></script>
-    <script src="js/news-scraper.js?v=publisherpages20261103a"></script>
+    <script src="js/news-scraper.js?v=security20261216"></script>
     <script src="js/ki-stats.js?v=kimodelhover20260426a"></script>
-    <script src="js/ai-summarizer.js?v=german-summary-20261216"></script>
+    <script src="js/ai-summarizer.js?v=security20261216"></script>
     <script src="js/heise-comments.js?v=telepolis-comments20260417a"></script>
     <script src="js/youtube-related.js"></script>
     <script src="js/article-translation.js?v=titletranslate20260417b"></script>
-    <script src="js/article-exporter.js?v=thumbpdf20260415c"></script>
-    <script src="js/app.js?v=publisherpages20261103a"></script>
+    <script src="js/article-exporter.js?v=security20261216"></script>
+    <script src="js/app.js?v=security20261216"></script>
     
 </body>
 </html>

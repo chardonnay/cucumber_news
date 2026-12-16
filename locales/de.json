@@ -305,6 +305,7 @@
     "hint_anthropic": "Anthropic: Basis-URL mit /v1; die App ruft POST …/v1/messages und GET …/v1/models auf.",
     "api_token": "API-Token (optional)",
     "api_token_placeholder": "Nur wenn LM Studio „Require Authentication“ nutzt",
+    "api_token_lifetime": "Nach dem Neuladen der Seite muss der Token erneut eingegeben werden.",
     "api_token_anthropic": "Anthropic API-Key (erforderlich)",
     "api_token_anthropic_placeholder": "Anthropic API-Key (sk-ant-…)",
     "model": "Modell",

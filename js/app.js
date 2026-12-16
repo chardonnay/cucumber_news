@@ -910,6 +910,11 @@ class App {
 
     async init() {
         try {
+            try {
+                localStorage.removeItem('heise_lm_api_token');
+            } catch (_) {
+                /* ignore */
+            }
             // Initialize IndexedDB (single shared instance — AISummarizer must use the same DB)
             await this.storage.init();
             this.summarizer.storage = this.storage;
@@ -3061,7 +3066,6 @@ class App {
                 localStorage.setItem('heise_lm_rest_root', lmRestRoot);
                 localStorage.setItem('heise_anthropic_api_base', anthropicNorm);
                 localStorage.setItem('heise_ki_api_mode', kiMode);
-                localStorage.setItem('heise_lm_api_token', settings.lmApiToken || '');
                 localStorage.setItem('heise_lm_model', lmModel);
                 localStorage.setItem('heise_lm_model_selection_mode', lmModelSelectionMode);
                 localStorage.setItem(
@@ -4835,6 +4839,9 @@ class App {
                 }
                 if (ki.api_token_placeholder) {
                     this._i18nKiApiTokenPlaceholder = ki.api_token_placeholder;
+                }
+                if (ki.api_token_lifetime) {
+                    document.getElementById('lmApiTokenLifetime').textContent = ki.api_token_lifetime;
                 }
                 if (ki.hint_rest) {
                     this._i18nKiHintRest = ki.hint_rest;
@@ -9470,7 +9477,7 @@ class App {
                 return 'unknown';
             }
 
-            const token = this.settings?.lmApiToken || '';
+            const token = this.summarizer.getLmApiToken();
             if (apiMode === 'anthropic' && !token) {
                 console.warn('KI-Server: Anthropic API-Token fehlt.');
                 return 'unknown';
@@ -11613,14 +11620,8 @@ class App {
             }
         }
 
-        let token = '';
-        try {
-            token = localStorage.getItem('heise_lm_api_token') || this.settings?.lmApiToken || '';
-        } catch (_) {
-            token = this.settings?.lmApiToken || '';
-        }
         if (this.elements.lmApiToken) {
-            this.elements.lmApiToken.value = token;
+            this.elements.lmApiToken.value = this.summarizer.getLmApiToken();
         }
 
         let summaryCacheDays = 14;
@@ -13372,7 +13373,7 @@ class App {
 
         const lmModel = (this.elements.lmModel.value || '').trim();
         const lmModelSelectionMode = lmModel ? 'manual' : 'auto';
-        const lmApiToken = this.elements.lmApiToken ? (this.elements.lmApiToken.value || '').trim() : '';
+        const lmApiToken = this.elements.lmApiToken?.value.trim() ?? this.summarizer.getLmApiToken();
         const restSameOrigin =
             mode === 'lm_rest_v1' && this.elements.restSameOrigin
                 ? this.elements.restSameOrigin.checked === true
@@ -13471,7 +13472,6 @@ class App {
             } catch (_) {
                 /* ignore */
             }
-            localStorage.setItem('heise_lm_api_token', lmApiToken);
             localStorage.setItem('heise_summary_cache_days', String(summaryCacheDays));
             localStorage.setItem('heise_summary_concurrency', String(summaryConcurrencySaved));
             localStorage.setItem('heise_ki_request_timeout_sec', String(summaryRequestTimeoutSaved));
@@ -13551,7 +13551,6 @@ class App {
             apiBaseUrl,
             lmRestRoot,
             anthropicApiBaseUrl,
-            lmApiToken,
             restSameOrigin,
             summaryCacheDays,
             summaryConcurrency: summaryConcurrencySaved,
@@ -13580,6 +13579,7 @@ class App {
 
         try {
             await this.storage.saveSettings(settings);
+            this.summarizer.lmApiToken = lmApiToken;
             this.settings = settings;
             App.syncHeiseMagazineFeedMirror(this.settings.enabledHeiseMagazines);
             try {

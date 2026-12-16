@@ -550,7 +550,7 @@ python3 scripts/dev_server.py</code></pre>
                         <li>Paste your <strong>API key</strong> (required — sent as the <code>x-api-key</code> header).</li>
                         <li>Leave <strong>Model</strong> on <em>Automatic</em> (uses the first model the API returns) or select one.</li>
                     </ol>
-                    <div class="callout callout--note"><p>Your key is stored only in your browser's <code>localStorage</code> and sent directly to Anthropic. Reasoning controls are hidden in this mode because the app sends only the standard Messages fields (<code>model, system, messages, temperature, max_tokens, stream</code>).</p></div>
+                    <div class="callout callout--note"><p>Your key is held in memory for the lifetime of the page and sent directly to Anthropic. Re-enter it after reloading. Reasoning controls are hidden in this mode because the app sends only the standard Messages fields (<code>model, system, messages, temperature, max_tokens, stream</code>).</p></div>
                 </section>
 
                 <section class="manual-section" id="ai-openai" data-title="OpenAI-compatible servers" data-keywords="openai compatible ollama vllm localai base url /v1 chat completions token model gpt">
@@ -690,7 +690,7 @@ python3 scripts/dev_server.py</code></pre>
                             <tr><td>LM Studio server URL</td><td>KI-Server</td><td><code>http://127.0.0.1:1234</code></td><td>root URL, no path</td><td><code>heise_lm_rest_root</code></td></tr>
                             <tr><td>OpenAI base URL</td><td>KI-Server</td><td><code>http://127.0.0.1:1234/v1</code></td><td>must end in <code>/v1</code></td><td><code>heise_api_base</code></td></tr>
                             <tr><td>Anthropic base URL</td><td>KI-Server</td><td><code>https://api.anthropic.com/v1</code></td><td>must end in <code>/v1</code></td><td><code>heise_anthropic_api_base</code></td></tr>
-                            <tr><td>API token / key</td><td>KI-Server</td><td>(empty)</td><td>required for Anthropic</td><td><code>heise_lm_api_token</code></td></tr>
+                            <tr><td>API token / key</td><td>KI-Server</td><td>(empty)</td><td>required for Anthropic</td><td>Page memory</td></tr>
                             <tr><td>REST via same origin</td><td>KI-Server</td><td>off</td><td>on / off</td><td><code>heise_rest_same_origin</code></td></tr>
                             <tr><td>Model</td><td>KI-Server</td><td>Automatic</td><td>auto or a model id</td><td><code>heise_lm_model</code></td></tr>
                             <tr><td>Reasoning level</td><td>KI-Server (LM)</td><td>off</td><td>off/low/medium/high/on*</td><td><code>heise_reasoning</code></td></tr>
